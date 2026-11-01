@@ -47,6 +47,8 @@ export class ConsolePageComponent implements AfterViewInit {
     return undefined;
   })));
   private readonly consoleIsConnected = signal<boolean>(false);
+  /** The connection attempt waiting to hear from the console whether it connected. */
+  private pendingConnection?: { sawConnecting: boolean; settle: (error?: Error) => void };
   protected readonly consoleIsViewOnly = model<boolean>(false);
   protected readonly enableActivityListener = toSignal(this.route.queryParamMap.pipe(map(qps => qps?.get("l") === "true")));
 
@@ -67,7 +69,12 @@ export class ConsolePageComponent implements AfterViewInit {
   })));
 
   async ngAfterViewInit(): Promise<void> {
-    await this.connect(this.consoleId()!);
+    try {
+      await this.connect(this.consoleId()!);
+    }
+    catch (err) {
+      this.toastService.showMessage(`Couldn't connect to **${this.consoleId()?.name}**: ${this.describeError(err)}`);
+    }
   }
 
   protected async handleConsoleReconnectRequest() {
@@ -77,12 +84,31 @@ export class ConsolePageComponent implements AfterViewInit {
       this.toastService.showMessage(`Reconnected to **${this.consoleId()?.name}**!`);
     }
     catch (err) {
-      this.toastService.showMessage(`Error: ${err}`);
+      this.toastService.showMessage(`Couldn't reconnect to **${this.consoleId()?.name}**: ${this.describeError(err)}`);
     }
+  }
+
+  // console-forge 0.22+ reports a failed connection here; older versions only report it through the status
+  protected handleConsoleConnectFailed(error: unknown) {
+    this.pendingConnection?.settle(error instanceof Error ? error : new Error(String(error)));
   }
 
   protected handleConsoleConnectionStatusChanged(status?: ConsoleConnectionStatus) {
     this.consoleIsConnected.update(() => status === "connected");
+
+    const pending = this.pendingConnection;
+    if (!pending) {
+      return;
+    }
+
+    if (status === "connecting") {
+      pending.sawConnecting = true;
+    } else if (status === "connected") {
+      pending.settle();
+    } else if (status === "disconnected" && pending.sawConnecting) {
+      // a "disconnected" from before this attempt started connecting is the old connection going away
+      pending.settle(new Error("The console disconnected before it finished connecting."));
+    }
   }
 
   protected async handleUserActivity(ev: ConsoleUserActivityType) {
@@ -125,8 +151,47 @@ export class ConsolePageComponent implements AfterViewInit {
     }));
 
     if (this.consoleComponent()) {
-      await this.consoleComponent()!.connect(this.consoleConfig()!);
+      // ConsoleComponent.connect resolves even when the connection fails (and on console-forge 0.20 before it's
+      // even finished), so wait for the console itself to report the outcome
+      const connected = this.waitForConnection();
+      try {
+        await this.consoleComponent()!.connect(this.consoleConfig()!);
+      }
+      catch (err) {
+        this.pendingConnection = undefined;
+        throw err;
+      }
+
+      await connected;
       await this.consolesApi.setConsoleActiveUser(consoleId);
     }
+  }
+
+  private waitForConnection(): Promise<void> {
+    this.pendingConnection?.settle(new Error("A newer connection attempt replaced this one."));
+
+    return new Promise<void>((resolve, reject) => {
+      const pending = {
+        sawConnecting: false,
+        settle: (error?: Error) => {
+          if (this.pendingConnection !== pending) {
+            return;
+          }
+
+          this.pendingConnection = undefined;
+          if (error) {
+            reject(error);
+          } else {
+            resolve();
+          }
+        }
+      };
+
+      this.pendingConnection = pending;
+    });
+  }
+
+  private describeError(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
   }
 }
