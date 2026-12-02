@@ -235,6 +235,7 @@ describe('ConsolePageComponent', () => {
 
     const first = reconnect();
     for (let task = 0; task < 3; task++) await nextTask();
+    expect(setActiveUser).toHaveBeenCalledTimes(1); // the first attempt is waiting on the player registration
     const second = reconnect();
     releaseActiveUser();
     await Promise.all([first, second]);
