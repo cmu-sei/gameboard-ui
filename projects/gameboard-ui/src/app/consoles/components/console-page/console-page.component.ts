@@ -48,7 +48,9 @@ export class ConsolePageComponent implements AfterViewInit {
   })));
   private readonly consoleIsConnected = signal<boolean>(false);
   /** The connection attempt waiting to hear from the console whether it connected. */
-  private pendingConnection?: { sawConnecting: boolean; settle: (error?: Error) => void };
+  private pendingConnection?: { started: boolean; settle: (error?: Error) => void };
+  /** How long to wait for the console to report an outcome; console-forge 0.20's WMKS client can fail without any event. */
+  private readonly connectionTimeoutMs = 30_000;
   protected readonly consoleIsViewOnly = model<boolean>(false);
   protected readonly enableActivityListener = toSignal(this.route.queryParamMap.pipe(map(qps => qps?.get("l") === "true")));
 
@@ -102,11 +104,11 @@ export class ConsolePageComponent implements AfterViewInit {
     }
 
     if (status === "connecting") {
-      pending.sawConnecting = true;
+      pending.started = true;
     } else if (status === "connected") {
       pending.settle();
-    } else if (status === "disconnected" && pending.sawConnecting) {
-      // a "disconnected" from before this attempt started connecting is the old connection going away
+    } else if (status === "disconnected" && pending.started) {
+      // a "disconnected" from before the new connection started is the old connection going away
       pending.settle(new Error("The console disconnected before it finished connecting."));
     }
   }
@@ -154,11 +156,16 @@ export class ConsolePageComponent implements AfterViewInit {
       // ConsoleComponent.connect resolves even when the connection fails (and on console-forge 0.20 before it's
       // even finished), so wait for the console itself to report the outcome
       const connected = this.waitForConnection();
+      connected.catch(() => undefined); // a failure is reported by the await below, or by the throw from connect()
       try {
         await this.consoleComponent()!.connect(this.consoleConfig()!);
+        // anything the console reports from here on is about the new connection (the WMKS client never reports "connecting")
+        if (this.pendingConnection) {
+          this.pendingConnection.started = true;
+        }
       }
       catch (err) {
-        this.pendingConnection = undefined;
+        this.pendingConnection?.settle(err instanceof Error ? err : new Error(String(err)));
         throw err;
       }
 
@@ -171,13 +178,18 @@ export class ConsolePageComponent implements AfterViewInit {
     this.pendingConnection?.settle(new Error("A newer connection attempt replaced this one."));
 
     return new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(
+        () => pending.settle(new Error("Timed out waiting for the console to connect.")),
+        this.connectionTimeoutMs
+      );
       const pending = {
-        sawConnecting: false,
+        started: false,
         settle: (error?: Error) => {
           if (this.pendingConnection !== pending) {
             return;
           }
 
+          clearTimeout(timeout);
           this.pendingConnection = undefined;
           if (error) {
             reject(error);

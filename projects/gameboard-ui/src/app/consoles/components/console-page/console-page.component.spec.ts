@@ -64,6 +64,12 @@ const failsAfterReturning: ConnectBehavior = async stub => {
   });
 };
 
+// console-forge 0.20's WMKS client never reports "connecting", and a failure while it was already disconnected reports nothing
+const failsAfterReturningWithoutConnecting: ConnectBehavior = async stub => {
+  setTimeout(() => stub.connectionStatusChanged.emit("disconnected"));
+};
+const failsSilently: ConnectBehavior = async () => undefined;
+
 describe('ConsolePageComponent', () => {
   let fixture: ComponentFixture<ConsolePageComponent>;
   let page: ConsolePageComponent;
@@ -132,6 +138,7 @@ describe('ConsolePageComponent', () => {
     await reconnect();
 
     expect(reconnectedToast()).toBeDefined();
+    expect(setActiveUser).toHaveBeenCalledTimes(1);
   });
 
   it('reports a failed reconnection instead of announcing success', async () => {
@@ -151,5 +158,26 @@ describe('ConsolePageComponent', () => {
 
     expect(reconnectedToast()).toBeUndefined();
     expect(toasts.some(toast => toast.toLowerCase().includes("couldn't reconnect"))).toBeTrue();
+  });
+
+  it('reports a disconnect that follows connect() without a "connecting" status', async () => {
+    stub.behaviors.push(failsAfterReturningWithoutConnecting);
+
+    await reconnect();
+
+    expect(reconnectedToast()).toBeUndefined();
+    expect(toasts.some(toast => toast.toLowerCase().includes("couldn't reconnect"))).toBeTrue();
+    expect(setActiveUser).not.toHaveBeenCalled();
+  });
+
+  it('gives up when the console reports nothing', async () => {
+    (page as unknown as { connectionTimeoutMs: number }).connectionTimeoutMs = 20;
+    stub.behaviors.push(failsSilently);
+
+    await reconnect();
+
+    expect(reconnectedToast()).toBeUndefined();
+    expect(toasts.some(toast => toast.includes("Timed out waiting for the console to connect"))).toBeTrue();
+    expect(setActiveUser).not.toHaveBeenCalled();
   });
 });
