@@ -235,6 +235,24 @@ export class ConsolePageComponent implements AfterViewInit, OnDestroy {
   }
 
   private describeError(err: unknown): string {
-    return err instanceof Error ? err.message : String(err);
+    if (err instanceof Error) {
+      return err.message;
+    }
+
+    // API failures arrive as HttpErrorResponse, which isn't an Error: String() on it gives "[object Object]"
+    if (typeof err === "object" && err !== null) {
+      const { error, message, status, statusText } = err as { error?: { message?: unknown }; message?: unknown; status?: unknown; statusText?: unknown };
+      if (typeof error?.message === "string" && error.message) {
+        return error.message;
+      }
+      if (typeof message === "string" && message) {
+        return message;
+      }
+      if (typeof status === "number") {
+        return `${status} ${typeof statusText === "string" ? statusText : ""}`.trim();
+      }
+    }
+
+    return String(err);
   }
 }

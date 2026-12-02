@@ -11,6 +11,7 @@ import { GetConsoleResponse } from '@/api/consoles.models';
 import { AppTitleService } from '@/services/app-title.service';
 import { FriendlyDatesService } from '@/services/friendly-dates.service';
 import { NowService } from '@/services/now.service';
+import { HttpErrorResponse } from '@angular/common/http';
 import { ToastService } from '@/utility/services/toast.service';
 import { ConsolePageComponent } from './console-page.component';
 
@@ -214,6 +215,26 @@ describe('ConsolePageComponent', () => {
     expect(toasts.filter(toast => toast.startsWith("Reconnected"))).toHaveSize(1);
     expect(toasts.some(toast => toast.toLowerCase().includes("couldn't"))).toBeFalse();
     expect(setActiveUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the API's message when the console request fails, not [object Object]", async () => {
+    (TestBed.inject(ConsolesService) as unknown as { getConsole: () => Promise<unknown> }).getConsole =
+      () => Promise.reject(new HttpErrorResponse({ status: 404, statusText: "Not Found", error: { message: "No such challenge." } }));
+
+    await reconnect();
+
+    expect(toasts.some(toast => toast.includes("No such challenge."))).toBeTrue();
+    expect(toasts.some(toast => toast.includes("[object Object]"))).toBeFalse();
+  });
+
+  it('falls back to the status when the API gives no message', async () => {
+    (TestBed.inject(ConsolesService) as unknown as { getConsole: () => Promise<unknown> }).getConsole =
+      () => Promise.reject(new HttpErrorResponse({ status: 500, statusText: "Server Error" }));
+
+    await reconnect();
+
+    expect(toasts.some(toast => toast.includes("500 Server Error") || toast.includes("Http failure response"))).toBeTrue();
+    expect(toasts.some(toast => toast.includes("[object Object]"))).toBeFalse();
   });
 
   it('says nothing about a failed ticket request the player has moved on from', async () => {
