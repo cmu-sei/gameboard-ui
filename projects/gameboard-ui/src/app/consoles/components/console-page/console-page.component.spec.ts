@@ -202,4 +202,30 @@ describe('ConsolePageComponent', () => {
 
     expect(toasts.some(toast => toast.toLowerCase().includes("couldn't"))).toBeFalse();
   });
+
+  it('says nothing about an attempt a newer one replaced while it waited for the console', async () => {
+    (page as unknown as { connectionTimeoutMs: number }).connectionTimeoutMs = 1000;
+    stub.behaviors.push(failsSilently, connectsSuccessfully);
+
+    const first = reconnect();
+    for (let task = 0; task < 3; task++) await nextTask();
+    await Promise.all([first, reconnect()]);
+
+    expect(toasts.filter(toast => toast.startsWith("Reconnected"))).toHaveSize(1);
+    expect(toasts.some(toast => toast.toLowerCase().includes("couldn't"))).toBeFalse();
+    expect(setActiveUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing about a failed ticket request the player has moved on from', async () => {
+    let rejectRequest!: (reason: Error) => void;
+    (TestBed.inject(ConsolesService) as unknown as { getConsole: () => Promise<unknown> }).getConsole =
+      () => new Promise((_, reject) => rejectRequest = reject);
+
+    const pending = reconnect();
+    fixture.destroy();
+    rejectRequest(new Error("ticket request failed"));
+    await pending;
+
+    expect(toasts.some(toast => toast.toLowerCase().includes("couldn't"))).toBeFalse();
+  });
 });

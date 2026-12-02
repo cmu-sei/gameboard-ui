@@ -55,7 +55,7 @@ export class ConsolePageComponent implements AfterViewInit, OnDestroy {
   /** The connection attempt waiting to hear from the console whether it connected. */
   private pendingConnection?: PendingConnection;
   private connectAttempt = 0;
-  /** How long to wait for the console to report an outcome; console-forge 0.20's WMKS client can fail without any event. */
+  /** How long to wait for the console to report an outcome. On console-forge 0.20 most failures only show up here: the WMKS client can fail without any status event. */
   private readonly connectionTimeoutMs = 30_000;
   protected readonly consoleIsViewOnly = model<boolean>(false);
   protected readonly enableActivityListener = toSignal(this.route.queryParamMap.pipe(map(qps => qps?.get("l") === "true")));
@@ -154,6 +154,19 @@ export class ConsolePageComponent implements AfterViewInit, OnDestroy {
 
   private async connect(consoleId: ConsoleId) {
     const attempt = ++this.connectAttempt;
+    // the attempt that was waiting on the console is over as soon as a newer one starts
+    this.pendingConnection?.settle(new SupersededConnectionError());
+
+    try {
+      await this.connectAttemptCore(consoleId, attempt);
+    }
+    catch (err) {
+      // a failure of an attempt nobody is waiting on any more is not worth reporting
+      throw attempt === this.connectAttempt ? err : new SupersededConnectionError();
+    }
+  }
+
+  private async connectAttemptCore(consoleId: ConsoleId, attempt: number) {
     const consoleData = await this.consolesApi.getConsole(consoleId.challengeId, consoleId.name);
     if (attempt !== this.connectAttempt) {
       throw new SupersededConnectionError();
