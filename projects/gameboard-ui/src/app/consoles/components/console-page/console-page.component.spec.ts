@@ -64,9 +64,12 @@ const failsAfterReturning: ConnectBehavior = async stub => {
   });
 };
 
-// console-forge 0.20's WMKS client never reports "connecting", and a failure while it was already disconnected reports nothing
-const failsAfterReturningWithoutConnecting: ConnectBehavior = async stub => {
-  setTimeout(() => stub.connectionStatusChanged.emit("disconnected"));
+// console-forge 0.20's WMKS client never reports "connecting", reports "disconnected" first, and can fail without any event
+const connectsAfterInitialDisconnect: ConnectBehavior = async stub => {
+  setTimeout(() => {
+    stub.connectionStatusChanged.emit("disconnected");
+    setTimeout(() => stub.connectionStatusChanged.emit("connected"));
+  });
 };
 const failsSilently: ConnectBehavior = async () => undefined;
 
@@ -160,14 +163,14 @@ describe('ConsolePageComponent', () => {
     expect(toasts.some(toast => toast.toLowerCase().includes("couldn't reconnect"))).toBeTrue();
   });
 
-  it('reports a disconnect that follows connect() without a "connecting" status', async () => {
-    stub.behaviors.push(failsAfterReturningWithoutConnecting);
+  it("treats the WMKS client's initial disconnected status as not a failure", async () => {
+    stub.behaviors.push(connectsAfterInitialDisconnect);
 
     await reconnect();
 
-    expect(reconnectedToast()).toBeUndefined();
-    expect(toasts.some(toast => toast.toLowerCase().includes("couldn't reconnect"))).toBeTrue();
-    expect(setActiveUser).not.toHaveBeenCalled();
+    expect(reconnectedToast()).toBeDefined();
+    expect(toasts.some(toast => toast.toLowerCase().includes("couldn't"))).toBeFalse();
+    expect(setActiveUser).toHaveBeenCalledTimes(1);
   });
 
   it('gives up when the console reports nothing', async () => {
@@ -179,5 +182,24 @@ describe('ConsolePageComponent', () => {
     expect(reconnectedToast()).toBeUndefined();
     expect(toasts.some(toast => toast.includes("Timed out waiting for the console to connect"))).toBeTrue();
     expect(setActiveUser).not.toHaveBeenCalled();
+  });
+
+  it('says nothing about an attempt a newer one replaced', async () => {
+    await Promise.all([reconnect(), reconnect()]);
+
+    expect(toasts.filter(toast => toast.startsWith("Reconnected"))).toHaveSize(1);
+    expect(toasts.some(toast => toast.toLowerCase().includes("couldn't"))).toBeFalse();
+    expect(setActiveUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays quiet when the page is destroyed mid-connection', async () => {
+    stub.behaviors.push(failsSilently);
+
+    const pending = reconnect();
+    await nextTask();
+    fixture.destroy();
+    await pending;
+
+    expect(toasts.some(toast => toast.toLowerCase().includes("couldn't"))).toBeFalse();
   });
 });

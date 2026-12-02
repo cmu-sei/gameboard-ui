@@ -1,7 +1,7 @@
 // Copyright 2025 Carnegie Mellon University. All Rights Reserved.
 // Released under a MIT (SEI)-style license. See LICENSE.md in the project root for license information.
 
-import { AfterViewInit, Component, HostListener, inject, model, signal, Signal, viewChild } from '@angular/core';
+import { AfterViewInit, Component, HostListener, inject, model, OnDestroy, signal, Signal, viewChild } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
 import { toSignal } from "@angular/core/rxjs-interop";
 import { ConsoleComponent, ConsoleComponentConfig, ConsoleConnectionStatus } from "@cmusei/console-forge";
@@ -16,6 +16,11 @@ import { FriendlyDatesService } from '@/services/friendly-dates.service';
 import { CountdownPipe } from '@/core/pipes/countdown.pipe';
 import { NowService } from '@/services/now.service';
 
+/** A connection attempt that a newer attempt, or leaving the page, made irrelevant: nothing to tell the player. */
+class SupersededConnectionError extends Error { }
+
+type PendingConnection = { started: boolean; settle: (error?: Error) => void };
+
 @Component({
   selector: 'app-console-page',
   imports: [
@@ -27,7 +32,7 @@ import { NowService } from '@/services/now.service';
   templateUrl: './console-page.component.html',
   styleUrl: './console-page.component.scss'
 })
-export class ConsolePageComponent implements AfterViewInit {
+export class ConsolePageComponent implements AfterViewInit, OnDestroy {
   // services
   private readonly consolesApi = inject(ConsolesService);
   private readonly friendlyDates = inject(FriendlyDatesService);
@@ -48,7 +53,8 @@ export class ConsolePageComponent implements AfterViewInit {
   })));
   private readonly consoleIsConnected = signal<boolean>(false);
   /** The connection attempt waiting to hear from the console whether it connected. */
-  private pendingConnection?: { started: boolean; settle: (error?: Error) => void };
+  private pendingConnection?: PendingConnection;
+  private connectAttempt = 0;
   /** How long to wait for the console to report an outcome; console-forge 0.20's WMKS client can fail without any event. */
   private readonly connectionTimeoutMs = 30_000;
   protected readonly consoleIsViewOnly = model<boolean>(false);
@@ -75,8 +81,15 @@ export class ConsolePageComponent implements AfterViewInit {
       await this.connect(this.consoleId()!);
     }
     catch (err) {
-      this.toastService.showMessage(`Couldn't connect to **${this.consoleId()?.name}**: ${this.describeError(err)}`);
+      if (!(err instanceof SupersededConnectionError)) {
+        this.toastService.showMessage(`Couldn't connect to **${this.consoleId()?.name}**: ${this.describeError(err)}`);
+      }
     }
+  }
+
+  ngOnDestroy(): void {
+    this.connectAttempt++;
+    this.pendingConnection?.settle(new SupersededConnectionError());
   }
 
   protected async handleConsoleReconnectRequest() {
@@ -86,7 +99,9 @@ export class ConsolePageComponent implements AfterViewInit {
       this.toastService.showMessage(`Reconnected to **${this.consoleId()?.name}**!`);
     }
     catch (err) {
-      this.toastService.showMessage(`Couldn't reconnect to **${this.consoleId()?.name}**: ${this.describeError(err)}`);
+      if (!(err instanceof SupersededConnectionError)) {
+        this.toastService.showMessage(`Couldn't reconnect to **${this.consoleId()?.name}**: ${this.describeError(err)}`);
+      }
     }
   }
 
@@ -108,7 +123,8 @@ export class ConsolePageComponent implements AfterViewInit {
     } else if (status === "connected") {
       pending.settle();
     } else if (status === "disconnected" && pending.started) {
-      // a "disconnected" from before the new connection started is the old connection going away
+      // only once this attempt has reported "connecting": an earlier "disconnected" is the old connection going away,
+      // or (console-forge 0.20's WMKS client) the client's initial status before it connects
       pending.settle(new Error("The console disconnected before it finished connecting."));
     }
   }
@@ -137,7 +153,11 @@ export class ConsolePageComponent implements AfterViewInit {
   }
 
   private async connect(consoleId: ConsoleId) {
+    const attempt = ++this.connectAttempt;
     const consoleData = await this.consolesApi.getConsole(consoleId.challengeId, consoleId.name);
+    if (attempt !== this.connectAttempt) {
+      throw new SupersededConnectionError();
+    }
     const consoleState = consoleData.consoleState;
 
     this.title.set(`${consoleState.id.name} :: Console${consoleData.isViewOnly ? ' [view only]' : ''}`);
@@ -155,52 +175,49 @@ export class ConsolePageComponent implements AfterViewInit {
     if (this.consoleComponent()) {
       // ConsoleComponent.connect resolves even when the connection fails (and on console-forge 0.20 before it's
       // even finished), so wait for the console itself to report the outcome
-      const connected = this.waitForConnection();
-      connected.catch(() => undefined); // a failure is reported by the await below, or by the throw from connect()
+      const pending = this.waitForConnection();
+      pending.outcome.catch(() => undefined); // reported by the await below, or by the throw from connect()
       try {
         await this.consoleComponent()!.connect(this.consoleConfig()!);
-        // anything the console reports from here on is about the new connection (the WMKS client never reports "connecting")
-        if (this.pendingConnection) {
-          this.pendingConnection.started = true;
-        }
       }
       catch (err) {
-        this.pendingConnection?.settle(err instanceof Error ? err : new Error(String(err)));
+        pending.settle(err instanceof Error ? err : new Error(String(err)));
         throw err;
       }
 
-      await connected;
+      await pending.outcome;
       await this.consolesApi.setConsoleActiveUser(consoleId);
     }
   }
 
-  private waitForConnection(): Promise<void> {
-    this.pendingConnection?.settle(new Error("A newer connection attempt replaced this one."));
+  private waitForConnection(): PendingConnection & { outcome: Promise<void> } {
+    this.pendingConnection?.settle(new SupersededConnectionError());
 
-    return new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(
-        () => pending.settle(new Error("Timed out waiting for the console to connect.")),
-        this.connectionTimeoutMs
-      );
-      const pending = {
-        started: false,
-        settle: (error?: Error) => {
-          if (this.pendingConnection !== pending) {
-            return;
-          }
-
-          clearTimeout(timeout);
-          this.pendingConnection = undefined;
-          if (error) {
-            reject(error);
-          } else {
-            resolve();
-          }
-        }
-      };
-
-      this.pendingConnection = pending;
+    let settleOutcome!: (error?: Error) => void;
+    const outcome = new Promise<void>((resolve, reject) => {
+      settleOutcome = error => error ? reject(error) : resolve();
     });
+    const timeout = setTimeout(
+      () => pending.settle(new Error("Timed out waiting for the console to connect.")),
+      this.connectionTimeoutMs
+    );
+    const pending = {
+      started: false,
+      outcome,
+      settle: (error?: Error) => {
+        // only the current attempt's own handle can settle it
+        if (this.pendingConnection !== pending) {
+          return;
+        }
+
+        clearTimeout(timeout);
+        this.pendingConnection = undefined;
+        settleOutcome(error);
+      }
+    };
+
+    this.pendingConnection = pending;
+    return pending;
   }
 
   private describeError(err: unknown): string {
