@@ -159,6 +159,9 @@ export class ConsolePageComponent implements AfterViewInit, OnDestroy {
 
     try {
       await this.connectAttemptCore(consoleId, attempt);
+      if (attempt !== this.connectAttempt) {
+        throw new SupersededConnectionError();
+      }
     }
     catch (err) {
       // a failure of an attempt nobody is waiting on any more is not worth reporting
@@ -204,8 +207,6 @@ export class ConsolePageComponent implements AfterViewInit, OnDestroy {
   }
 
   private waitForConnection(): PendingConnection & { outcome: Promise<void> } {
-    this.pendingConnection?.settle(new SupersededConnectionError());
-
     let settleOutcome!: (error?: Error) => void;
     const outcome = new Promise<void>((resolve, reject) => {
       settleOutcome = error => error ? reject(error) : resolve();

@@ -228,4 +228,17 @@ describe('ConsolePageComponent', () => {
 
     expect(toasts.some(toast => toast.toLowerCase().includes("couldn't"))).toBeFalse();
   });
+
+  it('does not announce a reconnection that a newer attempt replaced while it registered the player', async () => {
+    let releaseActiveUser!: () => void;
+    setActiveUser.and.returnValue(new Promise<void>(resolve => releaseActiveUser = resolve));
+
+    const first = reconnect();
+    for (let task = 0; task < 3; task++) await nextTask();
+    const second = reconnect();
+    releaseActiveUser();
+    await Promise.all([first, second]);
+
+    expect(toasts.filter(toast => toast.startsWith("Reconnected"))).toHaveSize(1);
+  });
 });
