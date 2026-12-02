@@ -31,6 +31,7 @@
         }
     </div>
     <cf-console [autoConnect]="false" [config]="consoleConfig()!" [isViewOnly]="consoleIsViewOnly()"
+        (connectFailed)="handleConsoleConnectFailed($event)"
         (connectionStatusChanged)="handleConsoleConnectionStatusChanged($event)"
         (reconnectRequest)="handleConsoleReconnectRequest()"></cf-console>
 </div>
