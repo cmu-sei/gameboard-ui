@@ -9,7 +9,7 @@ RUN $(npm root)/.bin/ng build gameboard-ui -c production
 CMD ["npm", "start"]
 
 # multi-stage target: prod
-FROM nginx:1.31.10-alpine-slim@sha256:c293b28729906d97fa5302fce3bd79bd27a3ea9a5d9604e21c6ff0ebf14549fc
+FROM nginx:1.31.11-alpine-slim@sha256:16e1ee2677b0d3bd86f318c5d92e53e77fd84ee60a51313f712b805367059865
 WORKDIR /var/www
 COPY --from=dev /app/dist/gameboard-ui/browser .
 COPY --from=dev /app/dist/gameboard-ui/browser/assets/oidc-silent.html .
